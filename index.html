@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Maymun Tag VR</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1a12;color:#f3ffe9;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none}
+canvas{display:block;position:fixed;inset:0}
+.hud{position:fixed;top:12px;width:50%;text-align:center;font-weight:700;font-size:15px;text-shadow:0 1px 4px #000;pointer-events:none}
+#h1{left:0}#h2{left:50%}
+video{position:fixed;bottom:8px;width:180px;height:135px;object-fit:contain;border:1px solid #fff;border-radius:8px;background:#000}
+#v1{left:calc(25% - 90px)}#v2{left:calc(75% - 90px)}
+#start{position:fixed;inset:0;background:#0b1a12;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:5}
+#start p{max-width:460px;line-height:1.4;margin:5px 0}
+button{font-size:20px;padding:14px 32px;border:0;border-radius:14px;background:#7bd34f;color:#0b1a12;font-weight:800;margin-top:12px}
+</style></head><body>
+<div id="start"><h1 style="margin:0">🦍 Maymun Tag VR</h1>
+<p>Telefonu yatay tut, <b>şarj girişi sağda</b> olsun, arka kamera VR kutusunun deliğine baksın.</p>
+<p>Ellerini kameraya göster. Eli görüntünün <b>alt %30'una</b> indirince yeşil olur: yere basıyorsun. Eli kendine çek, ileri gidersin. Yere vurursan zıplarsın.</p>
+<p>60 saniyede 4 gorili yakala.</p>
+<button id="go">Başla</button><p id="msg"></p></div>
+<video id="v1" playsinline muted></video><video id="v2" playsinline muted></video>
+<div class="hud" id="h1"></div><div class="hud" id="h2"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+const CY=.30, GAIN=1.6, EYE=1.6, Y=new THREE.Vector3(0,1,0);
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(R.domElement);R.setScissorTest(true);
+const S=new THREE.Scene();S.background=new THREE.Color(0x87cfff);S.fog=new THREE.Fog(0x87cfff,15,70);
+S.add(new THREE.HemisphereLight(0xffffff,0x335533,1));
+const sun=new THREE.DirectionalLight(0xffffff,.6);sun.position.set(10,20,5);S.add(sun);
+const cam=new THREE.PerspectiveCamera(90,1,.05,120);cam.rotation.order='YXZ';
+const fl=new THREE.Mesh(new THREE.PlaneGeometry(90,90),new THREE.MeshLambertMaterial({color:0x3f8f3f}));fl.rotation.x=-Math.PI/2;S.add(fl);
+const M=c=>new THREE.MeshLambertMaterial({color:c});
+for(let i=0;i<30;i++){const x=(Math.random()-.5)*80,z=(Math.random()-.5)*80;
+ const t=new THREE.Mesh(new THREE.CylinderGeometry(.5,.7,6,8),M(0x6b4423));t.position.set(x,3,z);S.add(t);
+ const l=new THREE.Mesh(new THREE.SphereGeometry(2.5,8,8),M(0x2e7d32));l.position.set(x,7,z);S.add(l)}
+function gorilla(c){const g=new THREE.Group();
+ const add=(w,h,d,x,y)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),M(c));m.position.set(x,y,0);g.add(m)};
+ add(.8,1,.5,0,1);add(.5,.45,.45,0,1.75);add(.25,1.1,.25,-.6,.8);add(.25,1.1,.25,.6,.8);return g}
+const bots=[];for(let i=0;i<4;i++){const g=gorilla(0xff4444);g.position.set((Math.random()-.5)*60,0,(Math.random()-.5)*60);S.add(g);bots.push({g,t:false})}
+// el iskeleti
+const BP=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,12],[0,13],[13,14],[14,15],[15,16],[0,17],[17,18],[18,19],[19,20],[5,9],[9,13],[13,17]];
+const HG=new THREE.Group();S.add(HG);
+const H=[0,1].map(()=>{const g=new THREE.Group(),mat=new THREE.MeshBasicMaterial({color:0xffffff,depthTest:false}),js=[];
+ for(let k=0;k<21;k++){const m=new THREE.Mesh(new THREE.SphereGeometry(.015,8,8),mat);m.renderOrder=999;g.add(m);js.push(m)}
+ const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(BP.length*6),3));
+ const ln=new THREE.LineSegments(geo,new THREE.LineBasicMaterial({color:0xffffff,depthTest:false}));ln.frustumCulled=false;ln.renderOrder=999;g.add(ln);
+ g.visible=false;HG.add(g);return{g,js,ln,mat,prev:null,pc:false}});
+const HW=[null,null];
+const P={pos:new THREE.Vector3(0,EYE,0)},vel=new THREE.Vector3();
+let t0=0,playing=false,done=false,ori=null,lastT=performance.now(),lastF=performance.now();
+const say=s=>{h1.textContent=h2.textContent=s};
+
+function onHands(res){
+ const now=performance.now(),dt=Math.max((now-lastT)/1000,.01);lastT=now;
+ const hs=(res.multiHandLandmarks||[]).map(p=>({p,x:p[0].x})).sort((a,b)=>a.x-b.x);
+ const asg=hs.length>=2?[[0,hs[0]],[1,hs[1]]]:hs.length?[[hs[0].x<.5?0:1,hs[0]]]:[];
+ const seen=[0,0],yaw=cam.rotation.y,ar=(v1.videoWidth/v1.videoHeight)||1.333,push=new THREE.Vector3();
+ for(const [s,h] of asg){seen[s]=1;const p=h.p,o=H[s];
+  const size=Math.max(Math.hypot(p[0].x-p[9].x,(p[0].y-p[9].y)/ar),.02);
+  const depth=Math.min(Math.max(.1/size,.2),1);
+  const pts=p.map(q=>new THREE.Vector3((q.x-.5)*2,(.5-q.y)*3,-depth*1.5));
+  o.g.visible=true;pts.forEach((v,i)=>o.js[i].position.copy(v));
+  const a=o.ln.geometry.attributes.position;
+  BP.forEach(([i,j],k)=>{a.setXYZ(k*2,pts[i].x,pts[i].y,pts[i].z);a.setXYZ(k*2+1,pts[j].x,pts[j].y,pts[j].z)});a.needsUpdate=true;
+  const local=pts[0],contact=(1-p[0].y)<CY,col=contact?0x00ff00:0xffffff;
+  o.mat.color.set(col);o.ln.material.color.set(col);
+  if(contact&&o.pc&&o.prev){const d=local.clone().sub(o.prev),w=d.clone().applyAxisAngle(Y,yaw);
+   push.x-=w.x*GAIN;push.z-=w.z*GAIN;vel.y+=Math.min(Math.max(-d.y/dt*.5,0),6)}
+  o.pc=contact;o.prev=local;HW[s]=local.clone().applyQuaternion(cam.quaternion).add(P.pos)}
+ for(let s=0;s<2;s++)if(!seen[s]){H[s].g.visible=false;H[s].pc=false;H[s].prev=null;HW[s]=null}
+ if(push.lengthSq()){P.pos.x+=push.x;P.pos.z+=push.z;vel.x=.7*vel.x+.3*push.x/dt;vel.z=.7*vel.z+.3*push.z/dt}
+}
+// kafa takibi
+const q=new THREE.Quaternion(),q1=new THREE.Quaternion(-Math.sqrt(.5),0,0,Math.sqrt(.5)),e=new THREE.Euler(),zee=new THREE.Vector3(0,0,1),q0=new THREE.Quaternion();
+addEventListener('deviceorientation',v=>ori=v);
+function head(){if(!ori||ori.alpha==null)return;const d=THREE.MathUtils.degToRad,o=(screen.orientation?screen.orientation.angle:window.orientation||0);
+ e.set(d(ori.beta),d(ori.alpha),-d(ori.gamma),'YXZ');q.setFromEuler(e);q.multiply(q1);q.multiply(q0.setFromAxisAngle(zee,-d(o)));cam.quaternion.copy(q)}
+
+go.onclick=async()=>{
+ try{if(DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(x){}
+ try{await document.documentElement.requestFullscreen();await screen.orientation.lock('landscape')}catch(x){}
+ try{
+  const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:640,height:480},audio:false});
+  v1.srcObject=st;v2.srcObject=st;await v1.play();v2.play();
+  msg.textContent='El modeli yükleniyor...';
+  const hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
+  hands.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:.5,minTrackingConfidence:.5});
+  hands.onResults(onHands);await hands.initialize();
+  (async function tick(){try{await hands.send({image:v1})}catch(x){}requestAnimationFrame(tick)})();
+ }catch(err){msg.textContent='Kamera/el takibi açılamadı: '+err.message;return}
+ start.style.display='none';playing=true;t0=performance.now()};
+
+function loop(){requestAnimationFrame(loop);const now=performance.now(),dt=Math.min((now-lastF)/1000,.05);lastF=now;
+ const W=innerWidth,Ht=innerHeight;R.setSize(W,Ht);head();
+ if(playing&&!done){
+  if(!(H[0].pc||H[1].pc)){P.pos.x+=vel.x*dt;P.pos.z+=vel.z*dt;vel.x*=Math.pow(.35,dt);vel.z*=Math.pow(.35,dt)}else vel.y=Math.max(vel.y,0);
+  vel.y-=9.8*dt;P.pos.y+=vel.y*dt;if(P.pos.y<=EYE){P.pos.y=EYE;vel.y=0}
+  P.pos.x=Math.max(-44,Math.min(44,P.pos.x));P.pos.z=Math.max(-44,Math.min(44,P.pos.z));
+  let left=0;
+  bots.forEach(b=>{if(b.t)return;left++;
+   const d=new THREE.Vector3().subVectors(b.g.position,P.pos);d.y=0;const L=d.length();
+   const hit=HW.some(w=>w&&w.distanceTo(new THREE.Vector3(b.g.position.x,1,b.g.position.z))<.7);
+   if(L<1.3||hit){b.t=true;b.g.children.forEach(c=>c.material=M(0x888888));b.g.rotation.z=1.4;b.g.position.y=.4;return}
+   if(L<22){d.normalize();b.g.position.addScaledVector(d,3.4*dt);b.g.lookAt(P.pos.x,0,P.pos.z);b.g.rotateY(Math.PI)}
+   b.g.position.x=Math.max(-44,Math.min(44,b.g.position.x));b.g.position.z=Math.max(-44,Math.min(44,b.g.position.z))});
+  const tl=Math.max(0,60-(now-t0)/1000);say(`🦍 ${left} kaldı · ⏱ ${tl.toFixed(0)}sn`);
+  if(!left){done=true;say(`🎉 Kazandın! ${(60-tl).toFixed(1)}sn`)}else if(tl<=0){done=true;say('⏱ Süre doldu!')}
+ }
+ HG.position.copy(P.pos);HG.quaternion.copy(cam.quaternion);
+ [[0,-1],[W/2,1]].forEach(([x,s])=>{R.setViewport(x,0,W/2,Ht);R.setScissor(x,0,W/2,Ht);
+  cam.aspect=(W/2)/Ht;cam.updateProjectionMatrix();cam.position.copy(P.pos);cam.translateX(s*.032);R.render(S,cam)});
+}
+loop();
+</script></body></html>
